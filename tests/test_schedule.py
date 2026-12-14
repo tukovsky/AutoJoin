@@ -235,3 +235,55 @@ def test_window_title_shows_version(monkeypatch):
     assert app.window_title().endswith("v1.2.3")
     monkeypatch.setattr(app, "VERSION", "dev")
     assert app.window_title().endswith("(dev)")
+
+
+ONCE = {"days": [2], "date": "2026-10-14", "start": "12:30", "end": "13:00"}
+
+
+def test_one_time_meeting_runs_only_on_its_date():
+    assert app.runs_on(ONCE, datetime(2026, 10, 14).date())
+    assert not app.runs_on(ONCE, datetime(2026, 10, 21).date())
+
+
+def test_one_time_next_run():
+    assert app.next_run_text(ONCE, datetime(2026, 10, 14, 12, 0), False) == "сегодня 12:30"
+    assert app.next_run_text(ONCE, datetime(2026, 10, 13, 9, 0), False) == "завтра 12:30"
+    assert app.next_run_text(ONCE, datetime(2026, 10, 1, 9, 0), False) == "14.10 12:30"
+    assert app.next_run_text(ONCE, datetime(2026, 10, 14, 12, 40), True) == "—"
+    assert app.next_run_text(ONCE, datetime(2026, 10, 15, 9, 0), False) == "—"
+
+
+def test_when_text():
+    assert app.when_text(ONCE) == "14.10.2026"
+    assert app.when_text(MEETING) == "Пн, Ср"
+
+
+def test_parse_ics_keeps_class_type():
+    from pathlib import Path
+
+    text = Path(__file__).parent.joinpath("mock", "timetable.ics").read_text(encoding="utf-8")
+    items, _ = app.parse_ics(text, datetime(2026, 10, 14, 17, 0))
+    assert {it["kind"] for it in items} == {"Prednáška", "Cvičenie laboratórne", "Cvičenie numerické", "Seminár"}
+
+
+def test_one_time_over():
+    assert not app.one_time_over(ONCE, datetime(2026, 10, 14, 12, 59))
+    assert app.one_time_over(ONCE, datetime(2026, 10, 14, 13, 0))
+    assert app.one_time_over(ONCE, datetime(2026, 10, 20, 9, 0))
+    assert not app.one_time_over(MEETING, datetime(2030, 1, 1))
+
+
+def test_next_moment_rolls_to_tomorrow():
+    now = datetime(2026, 10, 14, 23, 50)
+    assert app.next_moment(app.parse_time("23:55"), now) == datetime(2026, 10, 14, 23, 55)
+    assert app.next_moment(app.parse_time("00:10"), now) == datetime(2026, 10, 15, 0, 10)
+    assert app.next_moment(app.parse_time("23:50"), now) == datetime(2026, 10, 15, 23, 50)
+
+
+def test_meeting_leave_pattern_skips_sign_out_words():
+    import re
+
+    hits = ["Leave", "Leave (Ctrl+Shift+H)", "Leave meeting", "Выйти", "Покинуть совещание", "Выйти из собрания", "Hang up"]
+    misses = ["Выйти из аккаунта", "Leave team", "Выход", "Leave chat"]
+    assert all(re.match(app.MEETING_LEAVE_RE, x) for x in hits)
+    assert not any(re.match(app.MEETING_LEAVE_RE, x) for x in misses)
