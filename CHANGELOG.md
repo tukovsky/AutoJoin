@@ -5,6 +5,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 ## [Unreleased]
 
 ### Added
+- "Leave at…" button: leaves every open Webex and Teams meeting at the set time, also one joined by hand.
+- One-time meeting: the "One time" button with a date next to the days of the week.
+- iCal import: buttons to switch off a whole class type (for example all lectures). The choice is remembered.
+- A one-time meeting is removed from the schedule when it is over.
+- Double-click a meeting to edit all its fields, not only the link.
 - The version is shown in the window title and written to the log at start.
 - Release pipeline: tests must pass before the exe is built, the release gets a SHA256 checksum file and generated release notes.
 - Security checks: CodeQL, gitleaks, pip-audit, Dependabot.

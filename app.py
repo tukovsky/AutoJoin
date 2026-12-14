@@ -10,13 +10,14 @@ import tkinter as tk
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from playwright.sync_api import sync_playwright
 
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 DATA_FILE = BASE_DIR / "meetings.json"
 TIME_FMT = "%H:%M"
+DATE_FMT = "%d.%m.%Y"
 HEADLESS = os.environ.get("AUTOJOIN_HEADLESS") == "1"
 TEAMS = "Teams"
 PLATFORMS = ["Webex", TEAMS]
@@ -69,6 +70,13 @@ TEAMS_CHROME_OPEN_RE = r"(?i).*(открыть приложение|open (micros
 TEAMS_CHROME_ALWAYS_RE = r"(?i).*(всегда разрешать|always allow).*"
 TEAMS_APP_JOIN_RE = r"(?i).*(присоединиться сейчас|join now).*"
 TEAMS_LEAVE_RE = r"(?i)^(выйти|покинуть|leave|hang up).*"
+# stricter than TEAMS_LEAVE_RE: in windows the program did not open, a plain "Выйти" may also mean "sign out"
+MEETING_LEAVE_RE = (
+    r"(?i)^(leave( meeting)?|hang up|end call|покинуть( совещание| собрание| встречу)?"
+    r"|выйти( из (совещания|собрания|встречи|звонка))?)\s*(\(.*\))?$"
+)
+WEBEX_PROCESSES = ("ciscocollabhost.exe", "webexmta.exe", "atmgr.exe", "webex.exe")
+MEETING_TITLE_RE = re.compile(r"webex|teams", re.I)
 
 STRINGS = {
     "ru": {
@@ -80,6 +88,16 @@ STRINGS = {
         "btn_stop": "■  Остановить",
         "btn_delete": "Удалить выбранное",
         "btn_import": "Импорт из iCal",
+        "btn_leave_at": "⏏  Выйти в…",
+        "btn_leave_set": "⏏  Выход в {t} · отменить",
+        "leave_title": "Когда выйти",
+        "leave_note": "В это время программа выйдет из всех открытых собраний Webex и Teams, даже если вы зашли сами.",
+        "btn_set": "Задать",
+        "leave_set": "Выход из собраний в {t}",
+        "leave_cancelled": "Выход по таймеру отменён",
+        "leave_now": "Время выходить: выхожу из собраний",
+        "manual_left": "Вышел из собрания",
+        "manual_leave_failed": "Не нашёл открытого собрания или кнопки «Выйти»",
         "card_me": "Мои данные",
         "lbl_name": "Имя, которое увидят на собрании",
         "card_new": "Новое собрание",
@@ -89,7 +107,11 @@ STRINGS = {
         "lbl_days": "Дни недели",
         "lbl_join_at": "Зайти в",
         "lbl_leave_at": "Выйти в",
+        "lbl_once": "Один раз",
         "btn_add": "＋  Добавить",
+        "btn_save": "✓  Сохранить",
+        "card_edit": "Изменить собрание",
+        "once_removed": "Разовое собрание «{title}» прошло и удалено из расписания",
         "card_schedule": "Расписание",
         "col_on": "Вкл",
         "col_title": "Название",
@@ -117,25 +139,27 @@ STRINGS = {
         "err_days": "Выберите хотя бы один день недели",
         "err_time": "Неверное время. Часы от 0 до 23, минуты от 0 до 59",
         "err_order": "Время выхода должно быть позже времени входа",
+        "err_date": "Неверная дата. Формат ДД.ММ.ГГГГ",
+        "err_past": "Это время уже прошло",
         "err_name": "Впишите своё имя",
         "err_minutes": "Минуты должны быть числом",
         "err_read": "Не удалось прочитать файл: {exc}",
         "default_title": "Собрание {platform}",
         "added_hint": "Собрание добавлено. Нажмите «Запустить очередь», чтобы оно сработало",
-        "link_dialog": "Ссылка на собрание",
         "file_title": "Файл расписания",
         "filetype_ical": "Календарь iCal",
         "filetype_all": "Все файлы",
         "import_title": "Импорт расписания",
         "import_none": "В файле нет повторяющихся еженедельных занятий",
-        "import_note": "Отмечены онлайн-занятия: зелёная галочка включает занятие, красный крестик пропускает. Вставьте ссылки: для одного предмета достаточно одной, остальные подставятся сами. Ссылку можно добавить и позже, двойным щелчком по строке в расписании.",
+        "import_note": "Отмечены онлайн-занятия: зелёная галочка включает занятие, красный крестик пропускает. Вставьте ссылки: для одного предмета достаточно одной, остальные подставятся сами. Ссылку можно добавить и позже: двойной щелчок по строке в расписании открывает её для изменения.",
         "import_skipped": " Пропущено записей, которые не повторяются каждую неделю: {n}.",
         "import_before": "Заходить за",
+        "import_kinds": "Типы занятий:",
         "import_min": "мин до начала",
         "btn_import_do": "Импортировать",
         "btn_cancel": "Отмена",
         "imported": "Импортировано занятий: {n}",
-        "imported_nolink": ". Без ссылки: {n} (двойной щелчок по строке, чтобы добавить)",
+        "imported_nolink": ". Без ссылки: {n} (двойной щелчок по строке, чтобы изменить)",
         "queue_started": "Очередь запущена",
         "queue_stopped": "Очередь остановлена",
         "awake": "Компьютер не будет засыпать, пока очередь работает",
@@ -184,6 +208,16 @@ STRINGS = {
         "btn_stop": "■  Stop",
         "btn_delete": "Delete selected",
         "btn_import": "Import iCal",
+        "btn_leave_at": "⏏  Leave at…",
+        "btn_leave_set": "⏏  Leaving at {t} · cancel",
+        "leave_title": "When to leave",
+        "leave_note": "At this time the program leaves every open Webex and Teams meeting, even one you joined yourself.",
+        "btn_set": "Set",
+        "leave_set": "Leaving meetings at {t}",
+        "leave_cancelled": "Timed leave cancelled",
+        "leave_now": "Time to leave: leaving meetings",
+        "manual_left": "Left the meeting",
+        "manual_leave_failed": "No open meeting or “Leave” button found",
         "card_me": "My details",
         "lbl_name": "Name shown in the meeting",
         "card_new": "New meeting",
@@ -193,7 +227,11 @@ STRINGS = {
         "lbl_days": "Days of the week",
         "lbl_join_at": "Join at",
         "lbl_leave_at": "Leave at",
+        "lbl_once": "One time",
         "btn_add": "＋  Add",
+        "btn_save": "✓  Save",
+        "card_edit": "Edit meeting",
+        "once_removed": "One-time meeting “{title}” is over and was removed from the schedule",
         "card_schedule": "Schedule",
         "col_on": "On",
         "col_title": "Title",
@@ -221,25 +259,27 @@ STRINGS = {
         "err_days": "Select at least one day of the week",
         "err_time": "Invalid time. Hours 0 to 23, minutes 0 to 59",
         "err_order": "Leave time must be later than join time",
+        "err_date": "Invalid date. Format DD.MM.YYYY",
+        "err_past": "This time has already passed",
         "err_name": "Enter your name",
         "err_minutes": "Minutes must be a number",
         "err_read": "Could not read the file: {exc}",
         "default_title": "{platform} meeting",
         "added_hint": "Meeting added. Press “Start queue” to activate it",
-        "link_dialog": "Meeting link",
         "file_title": "Timetable file",
         "filetype_ical": "iCal calendar",
         "filetype_all": "All files",
         "import_title": "Import schedule",
         "import_none": "The file has no weekly recurring events",
-        "import_note": "Online classes are selected: a green check includes a class, a red cross skips it. Paste the links: one link per subject is enough, the rest are filled in automatically. You can add a link later by double-clicking a row in the schedule.",
+        "import_note": "Online classes are selected: a green check includes a class, a red cross skips it. Paste the links: one link per subject is enough, the rest are filled in automatically. You can add a link later: double-click a row in the schedule to edit it.",
         "import_skipped": " Skipped entries that do not repeat weekly: {n}.",
         "import_before": "Join",
+        "import_kinds": "Class types:",
         "import_min": "min before start",
         "btn_import_do": "Import",
         "btn_cancel": "Cancel",
         "imported": "Classes imported: {n}",
-        "imported_nolink": ". Without a link: {n} (double-click a row to add one)",
+        "imported_nolink": ". Without a link: {n} (double-click a row to edit it)",
         "queue_started": "Queue started",
         "queue_stopped": "Queue stopped",
         "awake": "The computer will not go to sleep while the queue is running",
@@ -397,6 +437,29 @@ def migrate_meeting(m):
     return m
 
 
+def when_text(m):
+    if m.get("date"):
+        return date.fromisoformat(m["date"]).strftime(DATE_FMT)
+    return days_text(m["days"])
+
+
+def runs_on(m, day):
+    if m.get("date"):
+        return m["date"] == day.isoformat()
+    return day.weekday() in m["days"]
+
+
+def one_time_over(m, now):
+    if not m.get("date"):
+        return False
+    return window_for(m, date.fromisoformat(m["date"]))[1] <= now
+
+
+def next_moment(t, now):
+    moment = datetime.combine(now.date(), t)
+    return moment if moment > now else moment + timedelta(days=1)
+
+
 def window_for(m, day):
     start = datetime.combine(day, parse_time(m["start"]))
     end = datetime.combine(day, parse_time(m["end"]))
@@ -404,9 +467,10 @@ def window_for(m, day):
 
 
 def next_run_text(m, now, ran_today):
-    for offset in range(8):
+    offsets = [(date.fromisoformat(m["date"]) - now.date()).days] if m.get("date") else range(8)
+    for offset in offsets:
         day = now.date() + timedelta(days=offset)
-        if day.weekday() not in m["days"]:
+        if offset < 0 or not runs_on(m, day):
             continue
         start, end = window_for(m, day)
         if end <= now:
@@ -417,6 +481,8 @@ def next_run_text(m, now, ran_today):
             return tr("now") if start <= now else tr("today", t=m["start"])
         if offset == 1:
             return tr("tomorrow", t=m["start"])
+        if m.get("date"):
+            return f"{day:%d.%m} {m['start']}"
         return f"{day_names()[day.weekday()]} {m['start']}"
     return "—"
 
@@ -496,6 +562,7 @@ def parse_ics(text, now):
             {
                 "title": f"{subject} · {kind.strip()}" if kind.strip() else subject,
                 "subject": subject,
+                "kind": kind.strip(),
                 "days": days,
                 "start": start.strftime(TIME_FMT),
                 "end": end.strftime(TIME_FMT),
@@ -884,6 +951,39 @@ def teams_app_leave(handle, log):
     return False
 
 
+def meeting_windows():
+    import psutil
+    from pywinauto import Desktop
+
+    result = []
+    for w in Desktop(backend="uia").windows():
+        try:
+            process = psutil.Process(w.process_id()).name().lower()
+            title = w.window_text() or ""
+        except Exception:
+            continue
+        if process in TEAMS_PROCESSES or process in WEBEX_PROCESSES or MEETING_TITLE_RE.search(title):
+            result.append(w.handle)
+    return result
+
+
+def leave_open_meetings(log):
+    left = False
+    with ComSession():
+        for handle in meeting_windows():
+            spec = win_spec(handle)
+            for _ in range(2):  # the second press confirms a "Leave meeting?" dialog
+                button = uia_find(spec, MEETING_LEAVE_RE, ["Button", "MenuItem"])
+                if not button or not uia_press(button):
+                    break
+                left = True
+                time.sleep(1.5)
+        if not left and teams_windows():
+            left = teams_app_leave(None, log)
+    log(tr("manual_left") if left else tr("manual_leave_failed"))
+    return left
+
+
 def run_teams_app(m, profile, log, stop_event):
     end_dt = datetime.combine(date.today(), parse_time(m["end"]))
     title = m["title"] or m["platform"]
@@ -1017,6 +1117,9 @@ class App:
         self.stops = {}
         self.ran = {}
         self.running = False
+        self.editing_id = None
+        self.import_off = set()
+        self.leave_at = None
         self.last_signature = None
 
         self.name_var = tk.StringVar()
@@ -1029,6 +1132,8 @@ class App:
         self.end_m = tk.StringVar(value="30")
         today = datetime.now().weekday()
         self.day_vars = [tk.BooleanVar(value=(i == today)) for i in range(7)]
+        self.once_var = tk.BooleanVar(value=False)
+        self.date_var = tk.StringVar(value=datetime.now().strftime(DATE_FMT))
 
         self.load()
         self.lang_var = tk.StringVar(value=LANG)
@@ -1242,6 +1347,9 @@ class App:
         self.start_btn.pack(side="left")
         self.stop_btn = ttk.Button(bar, text=tr("btn_stop"), style="Ghost.TButton", command=self.stop, state="disabled")
         self.stop_btn.pack(side="left", padx=(10, 0))
+        self.leave_btn = ttk.Button(bar, style="Ghost.TButton", command=self.ask_leave_time)
+        self.leave_btn.pack(side="left", padx=(10, 0))
+        self.update_leave_btn()
         ttk.Button(bar, text=tr("btn_delete"), style="Danger.TButton", command=self.remove_selected).pack(side="right")
         ttk.Button(bar, text=tr("btn_import"), style="Ghost.TButton", command=self.import_ics).pack(
             side="right", padx=(0, 10)
@@ -1252,8 +1360,9 @@ class App:
         self.field(prof, tr("lbl_name"), self.name_var, 1, 0, width=40)
         prof.columnconfigure(0, weight=1)
 
-        outer, form = self.card(main, tr("card_new"))
+        outer, form = self.card(main, tr("card_edit") if self.editing_id else tr("card_new"))
         outer.pack(fill="x", pady=(0, 10))
+        self.form_title = form.grid_slaves(row=0, column=0)[0]
         self.field(form, tr("lbl_title"), self.title_var, 1, 0, width=26)
         ttk.Label(form, text=tr("lbl_platform")).grid(row=1, column=1, sticky="w", padx=(0, 10), pady=(0, 3))
         ttk.Combobox(form, textvariable=self.platform_var, values=PLATFORMS, state="readonly", width=14).grid(
@@ -1263,15 +1372,24 @@ class App:
         ttk.Label(form, text=tr("lbl_days")).grid(row=3, column=0, columnspan=2, sticky="w", padx=(0, 10), pady=(0, 3))
         days_row = ttk.Frame(form, style="Card.TFrame")
         days_row.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.day_buttons = []
         for i, label in enumerate(day_names()):
-            ttk.Checkbutton(days_row, text=label, variable=self.day_vars[i], style="Day.Toolbutton").pack(
-                side="left", padx=(0, 4)
-            )
+            button = ttk.Checkbutton(days_row, text=label, variable=self.day_vars[i], style="Day.Toolbutton")
+            button.pack(side="left", padx=(0, 4))
+            self.day_buttons.append(button)
+        ttk.Checkbutton(
+            days_row, text=tr("lbl_once"), variable=self.once_var, style="Day.Toolbutton", command=self.update_once
+        ).pack(side="left", padx=(12, 4))
+        self.date_entry = ttk.Entry(days_row, textvariable=self.date_var, width=11, justify="center")
+        self.date_entry.pack(side="left")
+        self.update_once()
         self.time_picker(form, tr("lbl_join_at"), self.start_h, self.start_m, 2)
         self.time_picker(form, tr("lbl_leave_at"), self.end_h, self.end_m, 3)
-        ttk.Button(form, text=tr("btn_add"), style="Accent.TButton", command=self.add_meeting).grid(
-            row=4, column=4, sticky="we", pady=(0, 8)
-        )
+        self.add_btn = ttk.Button(form, text=tr("btn_add"), style="Accent.TButton", command=self.add_meeting)
+        self.add_btn.grid(row=4, column=4, sticky="we", pady=(0, 8))
+        self.cancel_btn = ttk.Button(form, text=tr("btn_cancel"), style="Ghost.TButton", command=self.end_edit)
+        self.cancel_btn.grid(row=2, column=4, sticky="we", pady=(0, 8))
+        self.show_edit_mode()
         form.columnconfigure(0, weight=2)
         form.columnconfigure(1, weight=1)
         form.columnconfigure(2, weight=1)
@@ -1322,9 +1440,94 @@ class App:
         self.tree.grid(row=1, column=0, sticky="nsew")
         scroll.grid(row=1, column=1, sticky="ns")
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
-        self.tree.bind("<Double-1>", self.edit_link)
+        self.tree.bind("<Double-1>", self.edit_meeting)
         self.tree.bind("<Button-1>", self.tree_click)
         self.restore_log()
+
+    def update_leave_btn(self):
+        if self.leave_at:
+            self.leave_btn.configure(text=tr("btn_leave_set", t=self.leave_at.strftime(TIME_FMT)))
+        else:
+            self.leave_btn.configure(text=tr("btn_leave_at"))
+
+    def ask_leave_time(self):
+        if self.leave_at:
+            self.leave_at = None
+            keep_awake(self.running)
+            self.update_leave_btn()
+            self.log(tr("leave_cancelled"))
+            return
+        win = tk.Toplevel(self.root)
+        win.title(tr("leave_title"))
+        win.configure(bg=BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        outer, box = self.card(win, tr("leave_title"))
+        outer.pack(padx=16, pady=16)
+        ttk.Label(box, text=tr("leave_note"), wraplength=340, justify="left").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+        default = datetime.now() + timedelta(minutes=90)
+        hour = tk.StringVar(value=f"{default.hour:02d}")
+        minute = tk.StringVar(value=f"{default.minute // 5 * 5:02d}")
+        self.time_picker(box, tr("lbl_leave_at"), hour, minute, 0)
+
+        def confirm():
+            try:
+                moment = parse_time(f"{hour.get()}:{minute.get()}")
+            except ValueError:
+                messagebox.showerror(tr("err_title"), tr("err_time"), parent=win)
+                return
+            self.leave_at = next_moment(moment, datetime.now())
+            keep_awake(True)
+            self.update_leave_btn()
+            self.log(tr("leave_set", t=self.leave_at.strftime(TIME_FMT)))
+            win.destroy()
+
+        ttk.Button(box, text=tr("btn_set"), style="Accent.TButton", command=confirm).grid(row=4, column=1, sticky="we", pady=(0, 8))
+        win.bind("<Return>", lambda e: confirm())
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.grab_set()
+        win.focus_set()
+
+    def leave_all(self):
+        stopped = False
+        for mid, state in list(self.status.items()):
+            if state in ("running", "retry") and mid in self.stops:
+                self.preempted.add(mid)  # marks it done for today, so the scheduler does not join again
+                self.stops[mid].set()
+                stopped = True
+
+        def work():
+            if stopped:
+                time.sleep(10)  # let the program's own meetings leave first
+            try:
+                leave_open_meetings(self.log)
+            except Exception as exc:
+                self.log(tr("error_log", exc=exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_edit_mode(self):
+        editing = self.editing_id is not None
+        self.form_title.configure(text=tr("card_edit") if editing else tr("card_new"))
+        self.add_btn.configure(text=tr("btn_save") if editing else tr("btn_add"))
+        if editing:
+            self.cancel_btn.grid()
+        else:
+            self.cancel_btn.grid_remove()
+
+    def end_edit(self):
+        self.editing_id = None
+        self.title_var.set("")
+        self.url_var.set("")
+        self.show_edit_mode()
+
+    def update_once(self):
+        once = self.once_var.get()
+        for button in self.day_buttons:
+            button.configure(state="disabled" if once else "normal")
+        self.date_entry.configure(state="normal" if once else "disabled")
 
     def set_pill(self, on):
         if on:
@@ -1398,6 +1601,7 @@ class App:
         if data.get("lang") in STRINGS:
             LANG = data["lang"]
         self.name_var.set(data.get("name", ""))
+        self.import_off = set(data.get("import_off_kinds", []))
         for m in data.get("meetings", []):
             migrated = migrate_meeting(m)
             if migrated:
@@ -1408,6 +1612,7 @@ class App:
         data = {
             "name": self.name_var.get().strip(),
             "lang": LANG,
+            "import_off_kinds": sorted(self.import_off),
             "meetings": self.meetings,
         }
         temp = DATA_FILE.with_suffix(".tmp")
@@ -1419,7 +1624,16 @@ class App:
         if not url:
             messagebox.showerror(tr("err_title"), tr("err_url"))
             return
-        days = [i for i, v in enumerate(self.day_vars) if v.get()]
+        once = self.once_var.get()
+        if once:
+            try:
+                day = datetime.strptime(self.date_var.get().strip(), DATE_FMT).date()
+            except ValueError:
+                messagebox.showerror(tr("err_title"), tr("err_date"))
+                return
+            days = [day.weekday()]
+        else:
+            days = [i for i, v in enumerate(self.day_vars) if v.get()]
         if not days:
             messagebox.showerror(tr("err_title"), tr("err_days"))
             return
@@ -1432,6 +1646,9 @@ class App:
         if end <= start:
             messagebox.showerror(tr("err_title"), tr("err_order"))
             return
+        if once and datetime.combine(day, end) <= datetime.now():
+            messagebox.showerror(tr("err_title"), tr("err_past"))
+            return
         meeting = {
             "id": uuid.uuid4().hex[:8],
             "title": self.title_var.get().strip() or tr("default_title", platform=self.platform_var.get()),
@@ -1442,30 +1659,48 @@ class App:
             "start": start.strftime(TIME_FMT),
             "end": end.strftime(TIME_FMT),
         }
-        self.meetings.append(meeting)
-        self.status[meeting["id"]] = "waiting"
-        self.title_var.set("")
-        self.url_var.set("")
+        if once:
+            meeting["date"] = day.isoformat()
+        old = next((m for m in self.meetings if m["id"] == self.editing_id), None)
+        if old:
+            meeting["id"] = old["id"]
+            meeting["enabled"] = old.get("enabled", True)
+            self.meetings[self.meetings.index(old)] = meeting
+            # a running join keeps the old link and times: stop it so the scheduler starts it again with the new data
+            if self.status.get(old["id"]) in ("running", "retry") and old["id"] in self.stops:
+                self.stops[old["id"]].set()
+            self.ran.pop(old["id"], None)
+        else:
+            self.meetings.append(meeting)
+            self.status[meeting["id"]] = "waiting"
+        self.end_edit()
         self.save()
         self.last_signature = None
         if not self.running:
             self.log(tr("added_hint"))
 
-    def edit_link(self, event):
+    def edit_meeting(self, event):
         if self.tree.identify_column(event.x) == "#1":
             return
         iid = self.tree.identify_row(event.y)
         meeting = next((m for m in self.meetings if m["id"] == iid), None)
         if not meeting:
             return
-        value = simpledialog.askstring(
-            tr("link_dialog"), meeting["title"], initialvalue=meeting.get("url", ""), parent=self.root
-        )
-        if value is None:
-            return
-        meeting["url"] = value.strip()
-        self.save()
-        self.last_signature = None
+        self.editing_id = iid
+        self.title_var.set(meeting["title"])
+        self.platform_var.set(meeting["platform"])
+        self.url_var.set(meeting.get("url", ""))
+        self.start_h.set(meeting["start"][:-3].zfill(2))
+        self.start_m.set(meeting["start"][-2:])
+        self.end_h.set(meeting["end"][:-3].zfill(2))
+        self.end_m.set(meeting["end"][-2:])
+        for i, var in enumerate(self.day_vars):
+            var.set(i in meeting["days"])
+        self.once_var.set(bool(meeting.get("date")))
+        if meeting.get("date"):
+            self.date_var.set(date.fromisoformat(meeting["date"]).strftime(DATE_FMT))
+        self.update_once()
+        self.show_edit_mode()
 
     def import_ics(self):
         path = filedialog.askopenfilename(
@@ -1524,6 +1759,12 @@ class App:
             note += tr("import_skipped", n=skipped)
         ttk.Label(body, text=note, style="Sub.TLabel", wraplength=w - 60, justify="left").pack(anchor="w", pady=(2, 10))
 
+        kinds = sorted({item["kind"] for item in items if item["kind"]})
+        kinds_row = ttk.Frame(body)
+        if kinds:
+            kinds_row.pack(anchor="w", pady=(0, 10))
+            ttk.Label(kinds_row, text=tr("import_kinds"), style="Sub.TLabel").pack(side="left", padx=(0, 8))
+
         bottom = ttk.Frame(body)
         bottom.pack(side="bottom", fill="x", pady=(10, 0))
 
@@ -1547,7 +1788,7 @@ class App:
         for i, item in enumerate(items):
             row = {
                 "item": item,
-                "use": tk.BooleanVar(value=item["online"]),
+                "use": tk.BooleanVar(value=item["online"] and item["kind"] not in self.import_off),
                 "platform": tk.StringVar(value=item["platform"]),
                 "link": tk.StringVar(),
             }
@@ -1557,7 +1798,7 @@ class App:
             row["use"].trace_add(
                 "write", lambda *_, v=row["use"], w=name_label: w.configure(foreground=TEXT if v.get() else MUTED)
             )
-            if not item["online"]:
+            if not row["use"].get():
                 name_label.configure(foreground=MUTED)
             ttk.Label(inner, text=f"{days_text(item['days'])}  {item['start']}–{item['end']}", style="Sub.TLabel").grid(
                 row=i, column=2, sticky="w", padx=(0, 12)
@@ -1569,6 +1810,20 @@ class App:
             entry.grid(row=i, column=4, sticky="we", padx=(0, 6))
             entry.bind("<FocusOut>", lambda e, r=row: share(r))
             rows.append(row)
+
+        def toggle_kind(kind, var):
+            # on: back to the default (online classes), off: skip every class of this type
+            for row in rows:
+                if row["item"]["kind"] == kind:
+                    row["use"].set(row["item"]["online"] if var.get() else False)
+
+        kind_vars = {}
+        for kind in kinds:
+            var = tk.BooleanVar(value=kind not in self.import_off)
+            kind_vars[kind] = var
+            ttk.Checkbutton(
+                kinds_row, text=kind, variable=var, style="Day.Toolbutton", command=lambda k=kind, v=var: toggle_kind(k, v)
+            ).pack(side="left", padx=(0, 4))
 
         def share(source):
             value = source["link"].get().strip()
@@ -1591,6 +1846,7 @@ class App:
             except ValueError:
                 messagebox.showerror(tr("err_title"), tr("err_minutes"), parent=win)
                 return
+            self.import_off = {k for k, v in kind_vars.items() if not v.get()}
             added = 0
             without_link = 0
             for row in rows:
@@ -1650,6 +1906,18 @@ class App:
     def refresh(self):
         now = datetime.now()
         today = now.date()
+        if self.leave_at and now >= self.leave_at:
+            self.leave_at = None
+            keep_awake(self.running)
+            self.update_leave_btn()
+            self.log(tr("leave_now"))
+            self.leave_all()
+        for m in [m for m in self.meetings if one_time_over(m, now) and self.status.get(m["id"]) not in ("running", "retry")]:
+            self.meetings.remove(m)
+            self.status.pop(m["id"], None)
+            self.ran.pop(m["id"], None)
+            self.log(tr("once_removed", title=m["title"]))
+            self.save()
         ordered = sorted(self.meetings, key=lambda m: (m["start"], m["title"]))
         rows = []
         for m in ordered:
@@ -1677,7 +1945,7 @@ class App:
                         "✓" if m.get("enabled", True) else "✕",
                         m["title"],
                         m["platform"],
-                        days_text(m["days"]),
+                        when_text(m),
                         f"{m['start']}–{m['end']}",
                         nxt,
                         tr("st_" + status) if status else "",
@@ -1730,7 +1998,7 @@ class App:
                     status = "waiting"
                 if status != "waiting" or self.ran.get(mid) == today:
                     continue
-                if not m.get("url") or not m.get("enabled", True) or now.weekday() not in m["days"]:
+                if not m.get("url") or not m.get("enabled", True) or not runs_on(m, today):
                     continue
                 start, end = window_for(m, today)
                 if start <= now < end:
